@@ -112,7 +112,7 @@ jobs:
           cache-dependency-path: backend/go.sum
 
       - name: Install iptables-nft and nftables
-        uses: awalsh128/cache-apt-pkgs-action@v1
+        uses: awalsh128/cache-apt-pkgs-action@v2
         with:
           packages: iptables nftables
           version: 1.0
@@ -324,7 +324,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install podman + podman-compose
-        uses: awalsh128/cache-apt-pkgs-action@v1
+        uses: awalsh128/cache-apt-pkgs-action@v2
         with:
           packages: podman podman-compose
           version: 1.0
