@@ -9,7 +9,7 @@ backend/cmd/firefik/a
 *.exe
 bin/
 frontend/dist
-frontend/node_modules
+node_modules/
 frontend/coverage
 frontend/playwright-report
 frontend/test-results
