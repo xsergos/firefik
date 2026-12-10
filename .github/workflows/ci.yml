@@ -31,7 +31,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: backend/go.sum
 
       - name: go vet
@@ -58,19 +58,19 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: backend/go.sum
 
       - name: Cache Go tool binaries
         uses: actions/cache@v6
         with:
           path: ~/go/bin
-          key: go-tools-${{ runner.os }}-go1.27-swag-1.16.6-govulncheck-v1.10.0
+          key: go-tools-${{ runner.os }}-go1.27-swag-1.16.6-govulncheck-v1.11.0
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.15.0
+          version: v2.16.0
           working-directory: backend
           args: --timeout=5m
 
@@ -88,7 +88,7 @@ jobs:
       - name: govulncheck
         run: |
           if ! command -v govulncheck >/dev/null 2>&1; then
-            go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+            go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           fi
           govulncheck ./...
 
@@ -108,7 +108,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: backend/go.sum
 
       - name: Install iptables-nft and nftables
