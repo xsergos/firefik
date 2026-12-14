@@ -19,9 +19,6 @@
 #   * GO-2026-5932 (x/crypto/openpgp unmaintained) has no CVE/GHSA alias.
 #   * GO-2026-6866 (x/net v0.60.0 html, fix 0.62.0) is MEDIUM. Its sibling
 #     GO-2026-6860 is HIGH and has an entry below.
-#   * GO-2026-6865 (klauspost/compress v1.20.1, fix 1.20.2): the zstd decoder
-#     panics on a crafted frame. Caddy only encodes responses with zstd and
-#     never decodes untrusted zstd input.
 #   * GHSA-4w3g-jfj2-cw2q and GHSA-vvm8-gf78-28g4 (go-jose v3.0.5 panics) are
 #     MODERATE, below the release gate.
 #   * GHSA-q7gw-24fr-5p69 (otel sdk, sdk/log and trace v1.46.0, fix 1.47.0):
@@ -52,3 +49,13 @@ CVE-2026-116587       # HIGH go-jose v3.0.5 (no fix) — RSA JWK parse DoS; cadd
 # Followup: drop this entry once a caddy release ships x/net >= 0.62.0.
 
 CVE-2026-78661        # HIGH x/net v0.60.0 html (fix 0.62.0) — parser quadratic text coalescing DoS; govulncheck finds no call path from cmd/caddy, caddy never parses HTML.
+
+# Caddy v2.11.9 pins klauspost/compress v1.20.1. GO-2026-6865
+# (CVE-2026-116591, HIGH in trivy since 2026-12-14) is a panic in the zstd
+# decoder on a crafted frame; fix 1.20.2. Caddy uses zstd only to encode
+# responses in the `encode` handler and never decodes untrusted zstd input;
+# reverse_proxy does not transparently decompress zstd upstream bodies.
+#
+# Followup: drop this entry once a caddy release ships klauspost/compress >= 1.20.2.
+
+CVE-2026-116591       # HIGH klauspost/compress v1.20.1 zstd (fix 1.20.2) — decoder panic on crafted frame; caddy only encodes zstd, never decodes untrusted input.
