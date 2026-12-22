@@ -20,8 +20,9 @@ corrupting kernel state.
 
 2. **Snapshot control-plane state** (if running firefik-server):
    ```bash
-   firefik-server backup --out /tmp/cp-pre-upgrade.tar   # v0.11+
-   # Before v0.11:
+   # Newer than v2.0.5; safe while the server is running:
+   firefik-server backup --out /tmp/cp-pre-upgrade.tar.gz
+   # v2.0.5 and older: `backup` misses recent writes, stop and archive instead:
    systemctl stop firefik-server
    tar czf /tmp/cp-pre-upgrade.tar.gz /var/lib/firefik-server/
    systemctl start firefik-server

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"firefik/internal/controlplane"
 )
 
 const backupMagic = "firefik-cp-backup"
@@ -48,6 +51,16 @@ func runBackup(args []string) error {
 		return fmt.Errorf("db file %s: %w", *dbPath, err)
 	}
 
+	snapDir, err := os.MkdirTemp(filepath.Dir(*out), ".firefik-backup-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(snapDir) }()
+	snapshot := filepath.Join(snapDir, "firefik.db")
+	if err := controlplane.SnapshotSQLite(context.Background(), *dbPath, snapshot); err != nil {
+		return err
+	}
+
 	tmp := *out + ".part"
 	f, err := os.Create(tmp)
 	if err != nil {
@@ -56,7 +69,7 @@ func runBackup(args []string) error {
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
 
-	dbHash, err := writeFileToTar(tw, *dbPath, backupDBEntry)
+	dbHash, err := writeFileToTar(tw, snapshot, backupDBEntry)
 	if err != nil {
 		_ = closeAll(tw, gz, f)
 		_ = os.Remove(tmp)
@@ -292,7 +305,7 @@ func extractBackup(src, dbDest, caDest string) error {
 		}
 		switch {
 		case hdr.Name == backupDBEntry:
-			if err := writeStream(tr, dbDest); err != nil {
+			if err := restoreDB(tr, dbDest); err != nil {
 				return err
 			}
 		case isCA && caDest != "":
@@ -305,6 +318,22 @@ func extractBackup(src, dbDest, caDest string) error {
 			}
 		}
 	}
+}
+
+func restoreDB(r io.Reader, dest string) error {
+	staged := dest + ".restored"
+	if err := writeStream(r, staged); err != nil {
+		return err
+	}
+	if err := controlplane.RemoveSQLiteSidecars(dest); err != nil {
+		os.Remove(staged)
+		return err
+	}
+	if err := os.Rename(staged, dest); err != nil {
+		os.Remove(staged)
+		return err
+	}
+	return nil
 }
 
 func writeStream(r io.Reader, dest string) error {

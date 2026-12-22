@@ -3,14 +3,20 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"firefik/internal/controlplane"
 )
 
 func TestBackup_IncludesServerKeypairFromCaStateDir(t *testing.T) {
@@ -25,9 +31,7 @@ func TestBackup_IncludesServerKeypairFromCaStateDir(t *testing.T) {
 		}
 	}
 	dbPath := filepath.Join(dir, "firefik.db")
-	if err := os.WriteFile(dbPath, []byte("dbcontents"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeDB(t, dbPath)
 	out := filepath.Join(dir, "backup.tar.gz")
 	if err := runBackup([]string{"--db", dbPath, "--ca-state-dir", caDir, "--out", out}); err != nil {
 		t.Fatalf("backup: %v", err)
@@ -61,13 +65,141 @@ func writeFile(t *testing.T, path string, data []byte) {
 	}
 }
 
+func openStore(t *testing.T, path string) controlplane.Store {
+	t.Helper()
+	s, err := controlplane.NewSQLiteStore(context.Background(), path, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func addPolicies(t *testing.T, s controlplane.Store, dsls ...string) {
+	t.Helper()
+	for _, dsl := range dsls {
+		if _, err := s.SetPolicyVersion(context.Background(), "p", dsl, "author", "comment"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func policyDSLs(t *testing.T, path string) string {
+	t.Helper()
+	versions, err := openStore(t, path).ListPolicyVersions(context.Background(), "p", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsls := make([]string, 0, len(versions))
+	for _, v := range versions {
+		dsls = append(dsls, v.DSL)
+	}
+	slices.Sort(dsls)
+	return strings.Join(dsls, ",")
+}
+
+func writeDB(t *testing.T, path string, dsls ...string) {
+	t.Helper()
+	s := openStore(t, path)
+	addPolicies(t, s, dsls...)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackup_IncludesUncheckpointedWAL(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "firefik.db")
+	live := openStore(t, dbPath)
+	addPolicies(t, live, "one", "two")
+	if st, err := os.Stat(dbPath + "-wal"); err != nil || st.Size() == 0 {
+		t.Fatalf("test needs data in the WAL: %v", err)
+	}
+
+	outDir := t.TempDir()
+	out := filepath.Join(outDir, "out.tar.gz")
+	if err := runBackup([]string{"--db", dbPath, "--ca-state-dir", "", "--out", out}); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	addPolicies(t, live, "three")
+
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("temporary files left next to the backup: %v", entries)
+	}
+
+	dst := filepath.Join(t.TempDir(), "firefik.db")
+	if err := runRestore([]string{"--from", out, "--db", dst, "--ca-state-dir", ""}); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if got := policyDSLs(t, dst); got != "one,two" {
+		t.Errorf("restored policies: got %q want %q", got, "one,two")
+	}
+}
+
+func TestBackup_RejectsNonSQLiteFile(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "firefik.db")
+	writeFile(t, dbPath, []byte("not a database"))
+	out := filepath.Join(t.TempDir(), "out.tar.gz")
+	if err := runBackup([]string{"--db", dbPath, "--ca-state-dir", "", "--out", out}); err == nil {
+		t.Fatal("expected error for a file that is not a database")
+	}
+	entries, err := os.ReadDir(filepath.Dir(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("files left after a failed backup: %v", entries)
+	}
+}
+
+func TestRestore_DiscardsStaleWAL(t *testing.T) {
+	dir := t.TempDir()
+	srcDB := filepath.Join(dir, "src.db")
+	writeDB(t, srcDB, "backup")
+	out := filepath.Join(dir, "out.tar.gz")
+	if err := runBackup([]string{"--db", srcDB, "--ca-state-dir", "", "--out", out}); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+
+	crashed := filepath.Join(dir, "crashed.db")
+	addPolicies(t, openStore(t, crashed), "stale-one", "stale-two")
+	dst := filepath.Join(t.TempDir(), "firefik.db")
+	for _, suffix := range []string{"", "-wal"} {
+		data, err := os.ReadFile(crashed + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, dst+suffix, data)
+	}
+	writeFile(t, dst+"-shm", []byte("stale"))
+
+	if err := runRestore([]string{"--from", out, "--db", dst, "--ca-state-dir", ""}); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("unexpected files next to the restored db: %v", entries)
+	}
+	if got := policyDSLs(t, dst); got != "backup" {
+		t.Errorf("restored policies: got %q want %q", got, "backup")
+	}
+}
+
 func TestBackupRestore_Roundtrip(t *testing.T) {
 	srcDir := t.TempDir()
 	dstDir := t.TempDir()
 
 	dbPath := filepath.Join(srcDir, "firefik.db")
 	caDir := filepath.Join(srcDir, "ca")
-	writeFile(t, dbPath, []byte("fake-sqlite-bytes"))
+	writeDB(t, dbPath, "roundtrip")
 	writeFile(t, filepath.Join(caDir, "root.crt"), []byte("ROOT"))
 	writeFile(t, filepath.Join(caDir, "issuing", "ca.key"), []byte("KEY"))
 
@@ -85,12 +217,8 @@ func TestBackupRestore_Roundtrip(t *testing.T) {
 		t.Fatalf("restore: %v", err)
 	}
 
-	dbData, err := os.ReadFile(dstDB)
-	if err != nil {
-		t.Fatalf("read restored db: %v", err)
-	}
-	if string(dbData) != "fake-sqlite-bytes" {
-		t.Errorf("db mismatch: %q", dbData)
+	if got := policyDSLs(t, dstDB); got != "roundtrip" {
+		t.Errorf("db mismatch: %q", got)
 	}
 	rootData, err := os.ReadFile(filepath.Join(dstCA, "root.crt"))
 	if err != nil {
@@ -131,7 +259,7 @@ func TestRestore_MissingFrom(t *testing.T) {
 func TestRestore_DryRunValidatesManifest(t *testing.T) {
 	srcDir := t.TempDir()
 	dbPath := filepath.Join(srcDir, "firefik.db")
-	writeFile(t, dbPath, []byte("payload"))
+	writeDB(t, dbPath)
 	out := filepath.Join(srcDir, "out.tar.gz")
 	if err := runBackup([]string{"--db", dbPath, "--ca-state-dir", "", "--out", out}); err != nil {
 		t.Fatal(err)
@@ -411,7 +539,7 @@ func TestCloseAllReturnsFirstError(t *testing.T) {
 func TestBackup_SHA256Recorded(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "db")
-	writeFile(t, dbPath, []byte("hello"))
+	writeDB(t, dbPath, "hello")
 	out := filepath.Join(dir, "out.tar.gz")
 	if err := runBackup([]string{"--db", dbPath, "--ca-state-dir", "", "--out", out}); err != nil {
 		t.Fatal(err)
@@ -420,7 +548,15 @@ func TestBackup_SHA256Recorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := sha256.Sum256([]byte("hello"))
+	dst := filepath.Join(dir, "restored")
+	if err := runRestore([]string{"--from", out, "--db", dst, "--ca-state-dir", ""}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sha256.Sum256(data)
 	if mf.DBSHA256 != hex.EncodeToString(want[:]) {
 		t.Errorf("sha mismatch: %s", mf.DBSHA256)
 	}
