@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +138,34 @@ func TestBackup_IncludesUncheckpointedWAL(t *testing.T) {
 	}
 	if got := policyDSLs(t, dst); got != "one,two" {
 		t.Errorf("restored policies: got %q want %q", got, "one,two")
+	}
+}
+
+func TestBackup_ArchiveReadableByOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows has no unix permission bits")
+	}
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "firefik.db")
+	writeDB(t, dbPath)
+	out := filepath.Join(dir, "out.tar.gz")
+	for _, p := range []string{out, out + ".part"} {
+		if err := os.WriteFile(p, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := runBackup([]string{"--db", dbPath, "--ca-state-dir", "", "--out", out}); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	st, err := os.Stat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Mode().Perm(); got != 0o600 {
+		t.Errorf("archive mode: got %o want 600", got)
 	}
 }
 
