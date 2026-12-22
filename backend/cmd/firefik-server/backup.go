@@ -22,6 +22,8 @@ const backupSchemaVersion = 1
 
 const maxBackupManifestBytes = 1 << 20
 
+const backupDBEntry = "db/firefik.db"
+
 type backupManifest struct {
 	Magic         string    `json:"magic"`
 	SchemaVersion int       `json:"schema_version"`
@@ -54,7 +56,7 @@ func runBackup(args []string) error {
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
 
-	dbHash, err := writeFileToTar(tw, *dbPath, "db/firefik.db")
+	dbHash, err := writeFileToTar(tw, *dbPath, backupDBEntry)
 	if err != nil {
 		_ = closeAll(tw, gz, f)
 		_ = os.Remove(tmp)
@@ -105,7 +107,7 @@ func runRestore(args []string) error {
 	src := fs.String("from", "", "backup tar.gz to restore (required)")
 	dbPath := fs.String("db", defaultDBPath(), "destination sqlite path")
 	caStateDir := fs.String("ca-state-dir", defaultCAStateDir(), "destination mini-CA state dir")
-	dryRun := fs.Bool("dry-run", false, "validate manifest only, do not write")
+	dryRun := fs.Bool("dry-run", false, "validate manifest and db checksum only, do not write")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -113,7 +115,7 @@ func runRestore(args []string) error {
 		return errors.New("--from is required")
 	}
 
-	mf, err := readManifest(*src)
+	mf, dbHash, err := readManifest(*src)
 	if err != nil {
 		return err
 	}
@@ -122,6 +124,12 @@ func runRestore(args []string) error {
 	}
 	if mf.SchemaVersion > backupSchemaVersion {
 		return fmt.Errorf("backup schema %d is newer than supported (%d)", mf.SchemaVersion, backupSchemaVersion)
+	}
+	if dbHash == "" {
+		return fmt.Errorf("%s missing in backup", backupDBEntry)
+	}
+	if !strings.EqualFold(dbHash, mf.DBSHA256) {
+		return fmt.Errorf("db checksum mismatch: manifest has %q, archive has %q", mf.DBSHA256, dbHash)
 	}
 	if *dryRun {
 		fmt.Fprintf(os.Stderr, "manifest ok: created=%s schema=%d\n", mf.CreatedAt.Format(time.RFC3339), mf.SchemaVersion)
@@ -192,43 +200,55 @@ func writeBytesToTar(tw *tar.Writer, name string, data []byte) error {
 	return err
 }
 
-func readManifest(src string) (*backupManifest, error) {
+func readManifest(src string) (*backupManifest, string, error) {
 	f, err := os.Open(src)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 	var found *backupManifest
+	var dbHash string
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			if found == nil {
-				return nil, errors.New("manifest.json missing in backup")
+				return nil, "", errors.New("manifest.json missing in backup")
 			}
-			return found, nil
+			return found, dbHash, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if _, _, err := caEntryPath(hdr.Name); err != nil {
-			return nil, err
+			return nil, "", err
+		}
+		if hdr.Name == backupDBEntry {
+			if dbHash != "" {
+				return nil, "", fmt.Errorf("more than one %s in backup", backupDBEntry)
+			}
+			hash := sha256.New()
+			if _, err := io.CopyN(hash, tr, hdr.Size); err != nil {
+				return nil, "", err
+			}
+			dbHash = hex.EncodeToString(hash.Sum(nil))
+			continue
 		}
 		if hdr.Name != "manifest.json" || found != nil {
 			continue
 		}
 		body, err := io.ReadAll(io.LimitReader(tr, maxBackupManifestBytes))
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		var mf backupManifest
 		if err := json.Unmarshal(body, &mf); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		found = &mf
 	}
@@ -271,7 +291,7 @@ func extractBackup(src, dbDest, caDest string) error {
 			return err
 		}
 		switch {
-		case hdr.Name == "db/firefik.db":
+		case hdr.Name == backupDBEntry:
 			if err := writeStream(tr, dbDest); err != nil {
 				return err
 			}

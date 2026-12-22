@@ -244,10 +244,92 @@ func TestRestore_RejectsEntriesOutsideCADir(t *testing.T) {
 	}
 }
 
+func writeBackupWithHash(t *testing.T, dbHash string, dbBodies ...string) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "hashed.tar.gz")
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	if err := writeBytesToTar(tw, "ca/root.crt", []byte("NEWROOT")); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range dbBodies {
+		if err := writeBytesToTar(tw, "db/firefik.db", []byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mf, err := json.Marshal(backupManifest{Magic: backupMagic, SchemaVersion: backupSchemaVersion, DBSHA256: dbHash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBytesToTar(tw, "manifest.json", mf); err != nil {
+		t.Fatal(err)
+	}
+	if err := closeAll(tw, gz, f); err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+func TestRestore_VerifiesDBChecksum(t *testing.T) {
+	sum := sha256.Sum256([]byte("good"))
+	good := hex.EncodeToString(sum[:])
+	cases := map[string]struct {
+		hash    string
+		bodies  []string
+		wantErr string
+	}{
+		"match":               {hash: good, bodies: []string{"good"}},
+		"match upper case":    {hash: strings.ToUpper(good), bodies: []string{"good"}},
+		"mismatch":            {hash: good, bodies: []string{"evil"}, wantErr: "checksum mismatch"},
+		"no hash in manifest": {bodies: []string{"good"}, wantErr: "checksum mismatch"},
+		"db missing":          {hash: good, wantErr: "db/firefik.db missing"},
+		"duplicate db":        {hash: good, bodies: []string{"evil", "good"}, wantErr: "more than one db/firefik.db"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			src := writeBackupWithHash(t, tc.hash, tc.bodies...)
+			base := t.TempDir()
+			dbDest := filepath.Join(base, "firefik.db")
+			caRoot := filepath.Join(base, "ca", "root.crt")
+			writeFile(t, dbDest, []byte("current"))
+			writeFile(t, caRoot, []byte("CURRENT"))
+
+			for _, extra := range [][]string{{"--dry-run"}, nil} {
+				args := append([]string{"--from", src, "--db", dbDest, "--ca-state-dir", filepath.Dir(caRoot)}, extra...)
+				err := runRestore(args)
+				if tc.wantErr == "" && err != nil {
+					t.Errorf("args %v: unexpected error: %v", extra, err)
+				}
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Errorf("args %v: expected error containing %q, got %v", extra, tc.wantErr, err)
+				}
+			}
+
+			wantDB, wantRoot := "good", "NEWROOT"
+			if tc.wantErr != "" {
+				wantDB, wantRoot = "current", "CURRENT"
+			}
+			for path, want := range map[string]string{dbDest: wantDB, caRoot: wantRoot} {
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Errorf("%s: got %q want %q", path, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestReadManifest_NotGzip(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "raw.txt")
 	writeFile(t, p, []byte("not a gzip file at all"))
-	if _, err := readManifest(p); err == nil {
+	if _, _, err := readManifest(p); err == nil {
 		t.Fatal("expected gzip error")
 	}
 }
@@ -264,7 +346,7 @@ func TestReadManifest_NoManifest(t *testing.T) {
 	tw.Close()
 	gz.Close()
 	f.Close()
-	if _, err := readManifest(src); err == nil {
+	if _, _, err := readManifest(src); err == nil {
 		t.Fatal("expected manifest-missing error")
 	}
 }
@@ -334,7 +416,7 @@ func TestBackup_SHA256Recorded(t *testing.T) {
 	if err := runBackup([]string{"--db", dbPath, "--ca-state-dir", "", "--out", out}); err != nil {
 		t.Fatal(err)
 	}
-	mf, err := readManifest(out)
+	mf, _, err := readManifest(out)
 	if err != nil {
 		t.Fatal(err)
 	}
