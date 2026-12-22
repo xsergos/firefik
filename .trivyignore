@@ -24,6 +24,10 @@
 #   * GHSA-q7gw-24fr-5p69 (otel sdk, sdk/log and trace v1.46.0, fix 1.47.0):
 #     the attribute value length limit is bypassed with U+FFFD runes. It is
 #     MODERATE, below the release gate.
+#   * GO-2026-7052 (CVE-2026-97047, x/net v0.60.0, fix 0.64.0): a malicious
+#     backend can burn CPU with very many trailers. Our backends are our own.
+#   * GO-2026-6975 (CVE-2026-128086, otel v1.46.0, fix 1.47.0): memory
+#     amplification in W3C baggage parsing. Our Caddyfiles enable no tracing.
 
 # === caddy gobinary, frontend + panel images ==================================
 #
@@ -59,3 +63,16 @@ CVE-2026-78661        # HIGH x/net v0.60.0 html (fix 0.62.0) — parser quadrati
 # Followup: drop this entry once a caddy release ships klauspost/compress >= 1.20.2.
 
 CVE-2026-116591       # HIGH klauspost/compress v1.20.1 zstd (fix 1.20.2) — decoder panic on crafted frame; caddy only encodes zstd, never decodes untrusted input.
+
+# Caddy v2.11.9 pins x/net v0.60.0. GO-2026-7051 (CVE-2026-97044, HIGH in trivy
+# since 2026-12-22) is excessive CPU when a long, invalid Unicode hostname is
+# converted to ASCII. govulncheck does find call paths from `cmd/caddy`, so this
+# rests on our configuration: both Caddyfiles set `auto_https off` and listen
+# only on :80, so no TLS SNI is processed; they have no host matchers; upstreams
+# are fixed (a unix socket and controlplane:8443); and net/http rejects a Host
+# header with non-ASCII bytes before any conversion.
+#
+# Followup: drop this entry once a caddy release ships x/net >= 0.64.0. Revisit
+# it if a Caddyfile gains a TLS listener, a host matcher or a dynamic upstream.
+
+CVE-2026-97044        # HIGH x/net v0.60.0 idna (fix 0.64.0) — CPU DoS on long Unicode hostnames; our Caddyfiles pass no client-supplied hostname to IDNA conversion.
