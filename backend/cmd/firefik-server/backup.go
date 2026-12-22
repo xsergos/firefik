@@ -20,6 +20,8 @@ const backupMagic = "firefik-cp-backup"
 
 const backupSchemaVersion = 1
 
+const maxBackupManifestBytes = 1 << 20
+
 type backupManifest struct {
 	Magic         string    `json:"magic"`
 	SchemaVersion int       `json:"schema_version"`
@@ -202,18 +204,25 @@ func readManifest(src string) (*backupManifest, error) {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	var found *backupManifest
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil, errors.New("manifest.json missing in backup")
+			if found == nil {
+				return nil, errors.New("manifest.json missing in backup")
+			}
+			return found, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		if hdr.Name != "manifest.json" {
+		if _, _, err := caEntryPath(hdr.Name); err != nil {
+			return nil, err
+		}
+		if hdr.Name != "manifest.json" || found != nil {
 			continue
 		}
-		body, err := io.ReadAll(tr)
+		body, err := io.ReadAll(io.LimitReader(tr, maxBackupManifestBytes))
 		if err != nil {
 			return nil, err
 		}
@@ -221,8 +230,20 @@ func readManifest(src string) (*backupManifest, error) {
 		if err := json.Unmarshal(body, &mf); err != nil {
 			return nil, err
 		}
-		return &mf, nil
+		found = &mf
 	}
+}
+
+func caEntryPath(name string) (string, bool, error) {
+	rel, ok := strings.CutPrefix(name, "ca/")
+	if !ok {
+		return "", false, nil
+	}
+	local := filepath.FromSlash(rel)
+	if !filepath.IsLocal(local) {
+		return "", true, fmt.Errorf("backup entry %q has an unsafe path", name)
+	}
+	return local, true, nil
 }
 
 func extractBackup(src, dbDest, caDest string) error {
@@ -239,9 +260,13 @@ func extractBackup(src, dbDest, caDest string) error {
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
+		if err != nil {
+			return err
+		}
+		rel, isCA, err := caEntryPath(hdr.Name)
 		if err != nil {
 			return err
 		}
@@ -250,9 +275,8 @@ func extractBackup(src, dbDest, caDest string) error {
 			if err := writeStream(tr, dbDest); err != nil {
 				return err
 			}
-		case strings.HasPrefix(hdr.Name, "ca/") && caDest != "":
-			rel := strings.TrimPrefix(hdr.Name, "ca/")
-			dest := filepath.Join(caDest, filepath.FromSlash(rel))
+		case isCA && caDest != "":
+			dest := filepath.Join(caDest, rel)
 			if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 				return err
 			}

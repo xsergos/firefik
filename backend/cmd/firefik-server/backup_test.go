@@ -186,6 +186,64 @@ func TestRestore_RejectsNewerSchema(t *testing.T) {
 	}
 }
 
+func writeBackupArchive(t *testing.T, names ...string) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "crafted.tar.gz")
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for _, name := range names {
+		body := []byte("payload")
+		if name == "manifest.json" {
+			body, err = json.Marshal(backupManifest{Magic: backupMagic, SchemaVersion: backupSchemaVersion})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writeBytesToTar(tw, name, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := closeAll(tw, gz, f); err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+func TestRestore_RejectsEntriesOutsideCADir(t *testing.T) {
+	cases := map[string][]string{
+		"parent":                {"db/firefik.db", "ca/../escaped", "manifest.json"},
+		"nested parent":         {"db/firefik.db", "ca/issuing/../../escaped", "manifest.json"},
+		"after manifest":        {"manifest.json", "db/firefik.db", "ca/../escaped"},
+		"after valid ca entry":  {"db/firefik.db", "ca/root.crt", "ca/../escaped", "manifest.json"},
+		"absolute path in tree": {"db/firefik.db", "ca//escaped", "manifest.json"},
+	}
+	for name, entries := range cases {
+		t.Run(name, func(t *testing.T) {
+			src := writeBackupArchive(t, entries...)
+			base := t.TempDir()
+			dbDest := filepath.Join(base, "state", "firefik.db")
+			caDest := filepath.Join(base, "state", "ca")
+
+			for _, extra := range [][]string{{"--dry-run"}, nil} {
+				args := append([]string{"--from", src, "--db", dbDest, "--ca-state-dir", caDest}, extra...)
+				err := runRestore(args)
+				if err == nil || !strings.Contains(err.Error(), "unsafe path") {
+					t.Errorf("args %v: expected unsafe path error, got %v", extra, err)
+				}
+			}
+			for _, p := range []string{filepath.Join(base, "state", "escaped"), dbDest, filepath.Join(caDest, "root.crt")} {
+				if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s must not be written, stat err: %v", p, err)
+				}
+			}
+		})
+	}
+}
+
 func TestReadManifest_NotGzip(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "raw.txt")
 	writeFile(t, p, []byte("not a gzip file at all"))
