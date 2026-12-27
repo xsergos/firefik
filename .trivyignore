@@ -28,6 +28,9 @@
 #     backend can burn CPU with very many trailers. Our backends are our own.
 #   * GO-2026-6975 (CVE-2026-128086, otel v1.46.0, fix 1.47.0): memory
 #     amplification in W3C baggage parsing. Our Caddyfiles enable no tracing.
+#   * GO-2026-6824 (CVE-2026-118681, chi v5.4.0, fix 5.5.0): SupressNotFound
+#     middleware mutates the route context. It is MEDIUM, below the release
+#     gate.
 
 # === caddy gobinary, frontend + panel images ==================================
 #
