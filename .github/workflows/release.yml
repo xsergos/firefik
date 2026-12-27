@@ -168,7 +168,7 @@ jobs:
           format: cyclonedx-json
           output-file: ${{ matrix.component.name }}-sbom.json
           upload-artifact: true
-          artifact-name: ${{ matrix.component.name }}-sbom
+          artifact-name: ${{ matrix.component.name }}-sbom.json
           upload-release-assets: false
 
   smoke-arm64:
@@ -218,7 +218,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: sboms
-          pattern: "*-sbom"
+          pattern: "*-sbom.json"
           merge-multiple: true
 
       - name: Resolve tag
@@ -270,6 +270,7 @@ jobs:
           tag_name: ${{ steps.tag.outputs.value }}
           name: ${{ steps.tag.outputs.value }}
           body: ${{ steps.notes.outputs.body }}
+          fail_on_unmatched_files: true
           files: |
             backend/internal/api/openapi/swagger.yaml
             backend/internal/api/openapi/swagger.json
