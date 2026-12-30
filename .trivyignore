@@ -31,6 +31,9 @@
 #   * GO-2026-6824 (CVE-2026-118681, chi v5.4.0, fix 5.5.0): SupressNotFound
 #     middleware mutates the route context. It is MEDIUM, below the release
 #     gate.
+#   * CVE-2026-162186, CVE-2026-162188 and CVE-2026-162195 (otel OTLP exporters
+#     v1.46.0 / log v0.22.0, fix 1.48.0 / 0.24.0) are MODERATE, below the
+#     release gate. Our Caddyfiles enable no tracing.
 
 # === caddy gobinary, frontend + panel images ==================================
 #

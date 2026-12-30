@@ -68,7 +68,7 @@ jobs:
           key: go-tools-${{ runner.os }}-go1.27-swag-1.16.6-govulncheck-v1.11.0
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.16.0
           working-directory: backend
